@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:01:04.137583+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-11-28T15:44:18.759384+00:00",
+    "coverArtUpdatedAt": "2026-12-01T20:15:31.93096+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-11-28T15:44:18.748842+00:00",
+      "deployedAt": "2026-12-01T20:15:31.919156+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.53.0",
+      "engineVersion": "1.55.0",
       "deployWarning": null
     },
     "description": "Plant, water, harvest, craft, and deliver goods while making every turn count on a cozy homestead.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-11-28T15:44:18.961Z",
-  "sourceCommit": "a78f659359a2d0a581d46afaddeaff01fd54d116",
-  "bytesReceived": 6447601,
-  "archiveSha256": "6eeed0078a85377e026eef2f505617139460548b1f5d15fec2b168ba1d5fb807",
+  "publishedAt": "2026-12-01T20:15:32.118Z",
+  "sourceCommit": "7ea789fc77782f789290069e26e706d2a24d5f76",
+  "bytesReceived": 6446197,
+  "archiveSha256": "7ae5a0c4e3d3341fd16c709ecf3fed95a0fd95dba0d2f1cd1955baea9362c792",
   "indexSha256": "ba7f240f5624860c89a9022c8b9240d6df2e470e9d33a21907dc3f1b4185d091",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 6447601,
+    "bytesReceived": 6446197,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.53.0",
+    "engineVersion": "1.55.0",
     "deployWarning": null
   },
   "liveVerification": {
