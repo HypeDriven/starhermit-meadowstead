@@ -76,5 +76,6 @@ frames 10
 expect Homestead goal complete
 expect Total
 save learn-results
+frames 120
 click =Home
 until 60 =▶ Play

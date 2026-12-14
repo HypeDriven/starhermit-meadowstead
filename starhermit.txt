@@ -7,13 +7,13 @@ cover=cover.jpg
 # StarHermit engine script game: one package, played natively by the
 # StarHermit client and in browsers by the engine's web runtime. Browsers open
 # launch=index.html, the loader `npm run package` writes (it pins the engine
-# on wiki.starhermit.com by hash; never edit it). Re-run `npm run package`
+# on engine.starhermit.com by hash; never edit it). Re-run `npm run package`
 # after every change and commit index.html + starhermit-files.json.
 launch=index.html
 engine.api=1
 engine.entry=native/main.ts
-engine.version=1.55.0
-engine.minor=55
+engine.version=1.62.0
+engine.minor=62
 engine.pipelines=async
 engine.capabilities=platform,storage,clipboard
 engine.ray_tracing=auto
@@ -21,7 +21,7 @@ engine.textures.compress=bc
 
 # Keyboard controls (players rebind keys and pads in the runtime's Options).
 # The arrows move the plot selection (wrapping), Enter uses the current tool
-# on it, 1–3 pick a seed, W water, H harvest (pressing a tool's key again puts
+# on it, 1–5 pick a seed, W water, H harvest (pressing a tool's key again puts
 # it down), Space waits a tick. Plots are also played with the pointer or
 # touch (tap a tool, then a plot; drag to orbit the camera), the plot mirror's
 # buttons, or Tab and Enter.
@@ -33,6 +33,8 @@ control.activate=Enter | Use tool on plot
 control.turnip=Digit1 | Turnip seeds
 control.carrot=Digit2 | Carrot seeds
 control.pumpkin=Digit3 | Pumpkin seeds
+control.lettuce=Digit4 | Lettuce seeds
+control.peas=Digit5 | Pea seeds
 control.water=KeyW | Water
 control.harvest=KeyH | Harvest
 control.wait=Space | Wait

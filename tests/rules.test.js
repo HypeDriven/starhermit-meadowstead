@@ -84,6 +84,80 @@ test('withering: unwatered crop dies after WITHER_TICKS', () => {
   assert.strictEqual(s.plots[0].crop, null);
 });
 
+test('Practice crops have distinct seasons and drought limits', () => {
+  const config = R.defaultConfig('practice', 'field-crops', { allowedCrops: ['lettuce', 'peas'] });
+  let state = R.createSession(config);
+  let id = 0;
+  function act(command) {
+    const result = R.apply(state, { ...command, id: String(id++) });
+    assert.ok(result.ok, result.reason);
+    state = result.state;
+  }
+  act({ type: 'plant', plot: 0, crop: 'lettuce' });
+  act({ type: 'plant', plot: 1, crop: 'peas' });
+  act({ type: 'wait' });
+  assert.equal(state.plots[0].crop.thirsty, 2);
+  act({ type: 'wait' });
+  assert.equal(state.plots[0].crop, null);
+  for (let i = 0; i < 3; i++) act({ type: 'wait' });
+  assert.equal(state.plots[1].crop.thirsty, 5);
+  act({ type: 'wait' });
+  assert.equal(state.plots[1].crop, null);
+
+  while (state.tick < 15) act({ type: 'wait' });
+  assert.equal(R.check(state, { type: 'plant', plot: 0, crop: 'lettuce' }).reason, 'wrong-season');
+  assert.ok(R.check(state, { type: 'plant', plot: 0, crop: 'peas' }).ok);
+  while (state.tick < 30) act({ type: 'wait' });
+  assert.ok(R.check(state, { type: 'plant', plot: 0, crop: 'lettuce' }).ok);
+  assert.equal(R.check(state, { type: 'plant', plot: 0, crop: 'peas' }).reason, 'wrong-season');
+});
+
+test('new crop orders can be harvested and delivered after restoring a save', () => {
+  for (const crop of ['lettuce', 'peas']) {
+    const config = R.defaultConfig('practice', 'crop-order', { allowedCrops: [crop], difficulty: 'easy' });
+    let state = R.createSession(config);
+    const order = state.orders[0];
+    assert.deepStrictEqual(order.needs, { [crop]: 1 });
+    function act(id, command) {
+      const result = R.apply(state, { ...command, id });
+      assert.ok(result.ok, result.reason);
+      state = result.state;
+    }
+    act('plant', { type: 'plant', plot: 0, crop });
+    for (let i = 0; i < R.CROPS[crop].grow; i++) {
+      act(`water-${i}`, { type: 'water', plot: 0 });
+      act(`wait-${i}`, { type: 'wait' });
+    }
+    state = R.deserialize(R.serialize(state));
+    act('harvest', { type: 'harvest', plot: 0 });
+    act('delivery', { type: 'fulfill', orderId: order.id });
+    assert.equal(state.coins, order.reward);
+    assert.equal(state.inventory[crop], 0);
+  }
+  const daily = R.createSession(R.defaultConfig('daily', 'ranked-compat'));
+  assert.equal(R.check(daily, { type: 'plant', plot: 0, crop: 'lettuce' }).reason, 'crop-not-unlocked');
+  assert.equal(R.check(daily, { type: 'plant', plot: 0, crop: 'peas' }).reason, 'crop-not-unlocked');
+});
+
+test('greenhouse bed ignores the season lock for greens only, and is opt-in', () => {
+  const plain = R.createSession(R.defaultConfig('practice', 'gh', { allowedCrops: ['turnip', 'lettuce', 'peas'] }));
+  assert.strictEqual(plain.greenhouse, undefined);
+  let s = R.createSession(R.defaultConfig('practice', 'gh', { allowedCrops: ['turnip', 'lettuce', 'peas'], greenhouse: true }));
+  const bed = s.plotCount - 1;
+  assert.strictEqual(s.greenhouse, bed);
+  let id = 0;
+  while (R.seasonAt(s.tick) !== 'summer') s = R.apply(s, { id: 'w' + id++, type: 'wait' }).state;
+  // Summer: lettuce is out of season in the field but fine in the bed.
+  assert.strictEqual(R.check(s, { type: 'plant', plot: 0, crop: 'lettuce' }).reason, 'wrong-season');
+  assert.ok(R.check(s, { type: 'plant', plot: bed, crop: 'lettuce' }).ok);
+  assert.ok(R.check(s, { type: 'plant', plot: bed, crop: 'peas' }).ok);
+  assert.strictEqual(R.check(s, { type: 'plant', plot: bed, crop: 'turnip' }).reason, 'wrong-season');
+  s = R.apply(s, { id: 'p', type: 'plant', plot: bed, crop: 'lettuce' }).state;
+  assert.strictEqual(s.plots[bed].crop.type, 'lettuce');
+  s = R.deserialize(R.serialize(s));
+  assert.strictEqual(s.greenhouse, bed);
+});
+
 test('crafting consumes ingredients and scores', () => {
   let s = R.createSession(R.defaultConfig('practice', 'craft', {}));
   s.inventory = { turnip: 1, carrot: 1 };
@@ -227,4 +301,62 @@ test('hint API uses same legal-action list as play', () => {
 test('daily seed is stable per date and distinct across dates', () => {
   assert.strictEqual(R.dailySeed('2026-08-29'), R.dailySeed('2026-08-29'));
   assert.notStrictEqual(R.dailySeed('2026-08-29'), R.dailySeed('2026-08-30'));
+});
+
+test('barn: feed, collect, young animal with a new coat and a special order; absent by default', () => {
+  assert.strictEqual(R.createSession(R.defaultConfig('practice', 'nb', {})).barn, undefined);
+  let s = R.createSession(R.defaultConfig('practice', 'barn-1', { barn: true, maxTicks: 200, goalOrders: 50 }));
+  assert.strictEqual(s.barn.pens.length, 3);
+  let n = 0;
+  const go = (c) => { const r = R.apply(s, Object.assign({ id: 'b' + n++ }, c)); assert.ok(r.ok, c.type + ' ' + r.reason); s = r.state; return r.events; };
+  assert.strictEqual(R.check(s, { type: 'feed', pen: 0 }).reason, 'no-feed');
+  s.inventory.turnip = 20;
+  go({ type: 'feed', pen: 0 });
+  assert.strictEqual(R.check(s, { type: 'feed', pen: 0 }).reason, 'already-fed');
+  go({ type: 'wait' });
+  go({ type: 'feed', pen: 0 });
+  go({ type: 'wait' });
+  assert.ok(s.barn.pens[0].ready);
+  assert.strictEqual(R.check(s, { type: 'feed', pen: 0 }).reason, 'product-waiting');
+  go({ type: 'collect', pen: 0 });
+  assert.strictEqual(s.inventory.egg, 1);
+  assert.strictEqual(R.check(s, { type: 'collect', pen: 0 }).reason, 'nothing-to-collect');
+  let born = null;
+  for (let i = 0; i < 12 && !born; i++) {
+    if (s.barn.pens[0].ready) go({ type: 'collect', pen: 0 });
+    const ev = go({ type: 'feed', pen: 0 });
+    born = ev.find(e => e.type === 'born') || go({ type: 'wait' }).find(e => e.type === 'born');
+  }
+  assert.ok(born, 'young animal born');
+  assert.ok(s.orders.some(o => o.coat));
+  assert.strictEqual(s.barn.coats.length, 1);
+  assert.strictEqual(R.computeScore(Object.assign({}, s, { terminalReason: 'x' })).coats, 30);
+  const again = R.deserialize(R.serialize(s));
+  assert.strictEqual(R.stateHash(again), R.stateHash(s));
+});
+
+test('barn sessions validate and bots terminate', () => {
+  const cfg = R.defaultConfig('practice', 'barn-bot', { barn: true });
+  assert.ok(R.validateContent(cfg).ok);
+});
+
+test('learn has no season lock; other modes do', () => {
+  const cfg = (mode) => R.defaultConfig(mode, 'seasons', { maxTicks: 60, plotCount: 4, allowedCrops: ['turnip', 'carrot'], allowedRecipes: [] });
+  const advance = (s) => { for (let i = 0; i < R.SEASON_TICKS && !s.terminalReason; i++) s = R.apply(s, { id: 'w' + i, type: 'wait' }).state; return s; };
+  const summerLearn = advance(R.createSession(cfg('learn')));
+  assert.equal(R.seasonAt(summerLearn.tick), 'summer');
+  assert.equal(R.check(summerLearn, { type: 'plant', plot: 0, crop: 'turnip' }).ok, true);
+  const summerPractice = advance(R.createSession(cfg('practice')));
+  assert.equal(R.check(summerPractice, { type: 'plant', plot: 0, crop: 'turnip' }).reason, 'wrong-season');
+});
+
+test('barn: a carrot feeds the animals when there is no turnip, turnips first', () => {
+  let s = R.createSession(R.defaultConfig('practice', 'feed-carrot', { barn: true, greenhouse: true }));
+  assert.strictEqual(R.check(s, { type: 'feed', pen: 0 }).reason, 'no-feed');
+  s.inventory.carrot = 2; s.inventory.turnip = 1;
+  s = R.apply(s, { id: 'f1', type: 'feed', pen: 0 }).state;
+  assert.strictEqual(s.inventory.turnip, 0);
+  assert.strictEqual(s.inventory.carrot, 2);
+  s = R.apply(s, { id: 'f2', type: 'feed', pen: 1 }).state;
+  assert.strictEqual(s.inventory.carrot, 1);
 });

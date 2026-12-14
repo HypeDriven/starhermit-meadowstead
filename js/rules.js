@@ -15,11 +15,29 @@ const CROPS = {
   turnip:  { name: 'Turnip',  grow: 2, value: 4,  seasons: ['spring', 'autumn'] },
   carrot:  { name: 'Carrot',  grow: 3, value: 6,  seasons: ['spring', 'summer'] },
   pumpkin: { name: 'Pumpkin', grow: 5, value: 10, seasons: ['summer', 'autumn'] },
+  lettuce: { name: 'Lettuce', grow: 2, value: 5, seasons: ['spring', 'autumn'], dryLimit: 3 },
+  peas:    { name: 'Peas',    grow: 4, value: 8, seasons: ['spring', 'summer'], dryLimit: 6 },
 };
 const RECIPES = {
   salad: { name: 'Garden Salad', needs: { turnip: 1, carrot: 1 }, value: 14 },
   pie:   { name: 'Harvest Pie',  needs: { pumpkin: 2, carrot: 1 }, value: 26 },
 };
+/* Greenhouse bed (opt-in via config.greenhouse): the last plot is covered, so it
+   ignores the season lock but only takes these greens. */
+const GREENHOUSE_CROPS = ['lettuce', 'peas'];
+/* Barn (opt-in via config.barn): one pen per animal. Feeding a pen a turnip makes its animal
+   work one tick; after `cycle` fed ticks the product is ready to collect. Six fed ticks in a
+   row (care) raise a young animal in a new coat, which unlocks a special order. */
+const ANIMALS = {
+  hen:   { name: 'Hen',   product: 'egg',  cycle: 2, coats: ['brown', 'speckled', 'golden'] },
+  cow:   { name: 'Cow',   product: 'milk', cycle: 3, coats: ['spotted', 'chestnut', 'cream'] },
+  sheep: { name: 'Sheep', product: 'wool', cycle: 3, coats: ['white', 'grey', 'black'] },
+};
+const PRODUCTS = { egg: { value: 5 }, milk: { value: 8 }, wool: { value: 10 } };
+const PEN_ANIMALS = ['hen', 'cow', 'sheep'];
+const FEED_CROPS = ['turnip', 'carrot']; // turnips grow in spring and autumn, carrots in spring and summer: some feed in every season
+function feedCrop(state) { return FEED_CROPS.find(c => (state.inventory[c] || 0) > 0) || null; }
+const CARE_FOR_YOUNG = 6;
 const SEASONS = ['spring', 'summer', 'autumn'];
 const SEASON_TICKS = 15;
 const WITHER_TICKS = 4;
@@ -89,7 +107,8 @@ function genOrder(state, serial) {
   const recipes = state.tick >= 10
     ? state.allowedRecipes.filter(r => Object.keys(RECIPES[r].needs).every(k => crops.indexOf(k) >= 0))
     : [];
-  const items = crops.concat(recipes);
+  const products = state.barn ? Object.keys(PRODUCTS) : [];
+  const items = crops.concat(recipes, products);
   if (!items.length) return { id: 'o' + serial, needs: { wait: 0 }, reward: 0, score: 0 };
   const r1 = rngInt(state.seed, 'orders', calls * 7 + 0, items.length);
   const needs = {};
@@ -102,7 +121,7 @@ function genOrder(state, serial) {
   }
   let value = 0;
   for (const k of Object.keys(needs)) {
-    const unit = CROPS[k] ? CROPS[k].value : RECIPES[k].value;
+    const unit = CROPS[k] ? CROPS[k].value : RECIPES[k] ? RECIPES[k].value : PRODUCTS[k].value;
     value += unit * needs[k];
   }
   const reward = value + 2 + rngInt(state.seed, 'orders', calls * 7 + 6, 5);
@@ -141,6 +160,9 @@ function createSession(config) {
     score: null,
   };
   for (let i = 0; i < cfg.plotCount; i++) state.plots.push({ crop: null });
+  // Only present when enabled, so existing sessions and saves are unchanged.
+  if (cfg.greenhouse) state.greenhouse = cfg.plotCount - 1;
+  if (cfg.barn) state.barn = { pens: PEN_ANIMALS.map(a => ({ animal: a, fed: false, progress: 0, care: 0, ready: false, young: null })), coats: [] };
   while (state.orders.length < ACTIVE_ORDERS) {
     state.orders.push(genOrder(state, state.nextOrderSerial++));
   }
@@ -156,7 +178,12 @@ function checkPlant(state, plot, crop) {
   if (state.allowedCrops.indexOf(crop) < 0) return err('crop-not-unlocked');
   if (plot < 0 || plot >= state.plots.length) return err('no-such-plot');
   if (state.plots[plot].crop) return err('plot-occupied');
-  if (CROPS[crop].seasons.indexOf(seasonAt(state.tick)) < 0) return err('wrong-season');
+  if (state.greenhouse === plot) {
+    // Covered bed: any season, greens only (reuses the 'wrong-season' reason for the UI text).
+    return GREENHOUSE_CROPS.indexOf(crop) >= 0 ? ok() : err('wrong-season');
+  }
+  // The Learn tutorial has no season lock, so a slow first-time player is never refused mid-lesson.
+  if (state.mode !== 'learn' && CROPS[crop].seasons.indexOf(seasonAt(state.tick)) < 0) return err('wrong-season');
   return ok();
 }
 function checkWater(state, plot) {
@@ -192,6 +219,22 @@ function checkFulfill(state, orderId) {
   return ok();
 }
 
+function penAt(state, pen) { return state.barn && state.barn.pens[pen]; }
+function checkFeed(state, pen) {
+  const p = penAt(state, pen);
+  if (!p) return err('no-such-pen');
+  if (p.ready) return err('product-waiting');
+  if (p.fed) return err('already-fed');
+  if (!feedCrop(state)) return err('no-feed');
+  return ok();
+}
+function checkCollect(state, pen) {
+  const p = penAt(state, pen);
+  if (!p) return err('no-such-pen');
+  if (!p.ready) return err('nothing-to-collect');
+  return ok();
+}
+
 function check(state, cmd) {
   if (state.terminalReason) return err('session-over');
   if (!cmd || typeof cmd.type !== 'string') return err('malformed-command');
@@ -201,6 +244,8 @@ function check(state, cmd) {
     case 'harvest': return checkHarvest(state, cmd.plot | 0);
     case 'craft':   return checkCraft(state, cmd.recipe);
     case 'fulfill': return checkFulfill(state, cmd.orderId);
+    case 'feed':    return checkFeed(state, cmd.pen | 0);
+    case 'collect': return checkCollect(state, cmd.pen | 0);
     case 'wait':    return ok();
     default:        return err('unknown-command');
   }
@@ -223,6 +268,12 @@ function legalActions(state) {
   for (const o of state.orders) {
     if (checkFulfill(state, o.id).ok) list.push({ type: 'fulfill', orderId: o.id });
   }
+  if (state.barn) {
+    for (let i = 0; i < state.barn.pens.length; i++) {
+      if (checkFeed(state, i).ok) list.push({ type: 'feed', pen: i });
+      if (checkCollect(state, i).ok) list.push({ type: 'collect', pen: i });
+    }
+  }
   list.push({ type: 'wait' });
   return list;
 }
@@ -234,22 +285,49 @@ function advanceTime(state, events, skipPlot) {
     if (p === skipPlot) continue; // the plot just acted on is unaffected this tick
     const c = state.plots[p].crop;
     if (!c || c.ready) continue;
+    const crop = CROPS[c.type];
     if (c.watered) {
       c.age += 1;
       c.watered = false;
       c.thirsty = 0;
-      if (c.age >= CROPS[c.type].grow) {
+      if (c.age >= crop.grow) {
         c.ready = true;
         events.push({ type: 'grown', plot: p, crop: c.type });
       }
     } else {
       c.thirsty += 1;
-      if (c.thirsty >= WITHER_TICKS) {
+      if (c.thirsty >= (crop.dryLimit ?? WITHER_TICKS)) {
         events.push({ type: 'withered', plot: p, crop: c.type });
         state.plots[p].crop = null;
       }
     }
   }
+}
+
+function advanceBarn(state, events, skipPen) {
+  if (!state.barn) return;
+  state.barn.pens.forEach((p, i) => {
+    if (i === skipPen) return;
+    const a = ANIMALS[p.animal];
+    if (p.fed) {
+      p.fed = false;
+      p.care += 1;
+      if (!p.ready) {
+        p.progress += 1;
+        if (p.progress >= a.cycle) { p.ready = true; events.push({ type: 'product-ready', pen: i, product: a.product }); }
+      }
+      if (p.care >= CARE_FOR_YOUNG && !p.young) {
+        const coat = a.coats[rngInt(state.seed, 'coat' + i, state.barn.coats.length, a.coats.length)];
+        if (state.barn.coats.indexOf(p.animal + ':' + coat) < 0) {
+          p.young = coat;
+          state.barn.coats.push(p.animal + ':' + coat);
+          const reward = PRODUCTS[a.product].value * 3 + 10;
+          state.orders.push({ id: 'o' + state.nextOrderSerial++, needs: { [a.product]: 2 }, reward: reward, score: reward * 10, coat: p.animal + ':' + coat });
+          events.push({ type: 'born', pen: i, animal: p.animal, coat: coat });
+        }
+      }
+    } else p.care = 0;
+  });
 }
 
 function computeScore(state) {
@@ -259,9 +337,10 @@ function computeScore(state) {
     crafting: state.craftCount * 15,
     coins: state.coins,
     variety: Object.keys(state.variety).length * 25,
+    ...(state.barn ? { coats: state.barn.coats.length * 30 } : {}),
     timeBonus: state.terminalReason === 'goal-complete' ? (state.maxTicks - state.tick) * 2 : 0,
   };
-  comps.total = comps.orders + comps.harvests + comps.crafting + comps.coins + comps.variety + comps.timeBonus;
+  comps.total = comps.orders + comps.harvests + comps.crafting + comps.coins + comps.variety + (comps.coats || 0) + comps.timeBonus;
   return comps;
 }
 
@@ -328,8 +407,24 @@ function apply(prev, cmd) {
       state.coins += o.reward;
       state.orderScore += o.score;
       state.ordersFulfilled += 1;
-      state.orders.push(genOrder(state, state.nextOrderSerial++));
+      if (!o.coat) state.orders.push(genOrder(state, state.nextOrderSerial++));
       events.push({ type: 'fulfilled', orderId: o.id, reward: o.reward });
+      break;
+    }
+    case 'feed': {
+      const p = state.barn.pens[cmd.pen | 0];
+      state.inventory[feedCrop(state)] -= 1;
+      p.fed = true;
+      events.push({ type: 'fed', pen: cmd.pen | 0, animal: p.animal });
+      break;
+    }
+    case 'collect': {
+      const p = state.barn.pens[cmd.pen | 0];
+      const prod = ANIMALS[p.animal].product;
+      p.ready = false; p.progress = 0;
+      state.inventory[prod] = (state.inventory[prod] || 0) + 1;
+      state.variety[prod] = true;
+      events.push({ type: 'collected', pen: cmd.pen | 0, product: prod });
       break;
     }
     case 'wait': {
@@ -338,6 +433,7 @@ function apply(prev, cmd) {
     }
   }
   advanceTime(state, events, typeof cmd.plot === 'number' ? cmd.plot | 0 : -1);
+  advanceBarn(state, events, typeof cmd.pen === 'number' ? cmd.pen | 0 : -1);
   state.appliedIds.push(cmd.id);
   if (state.appliedIds.length > 512) state.appliedIds = state.appliedIds.slice(-512);
   finishIfTerminal(state, events);
@@ -382,15 +478,17 @@ function validateContent(config) {
     }
     const pick =
       legal.find(a => a.type === 'fulfill') ||
+      legal.find(a => a.type === 'collect') ||
       legal.find(a => a.type === 'harvest') ||
       legal.find(a => a.type === 'water') ||
+      legal.find(a => a.type === 'feed' && unmet[ANIMALS[state.barn.pens[a.pen].animal].product] > 0) ||
       legal.find(a => a.type === 'craft' && unmet[a.recipe] > 0) ||
       legal.filter(a => a.type === 'plant' && unmet[a.crop] > 0)
            .sort((a, b) => unmet[b.crop] - unmet[a.crop])[0] ||
       legal.find(a => a.type === 'plant') ||
       legal.find(a => a.type === 'craft') ||
       { type: 'wait' };
-    const res = apply(state, { id: 'v' + (cid++), type: pick.type, plot: pick.plot, crop: pick.crop, recipe: pick.recipe, orderId: pick.orderId });
+    const res = apply(state, { id: 'v' + (cid++), type: pick.type, plot: pick.plot, crop: pick.crop, pen: pick.pen, recipe: pick.recipe, orderId: pick.orderId });
     if (!res.ok) { problems.push('validator-command-rejected:' + res.reason); break; }
     state = res.state;
     if (state.tick > cfg.maxTicks * 2) { problems.push('unbounded-duration'); break; }
@@ -409,8 +507,9 @@ function dailySeed(dateStr) {
 function journeyStage(n) {
   const stage = Math.max(1, Math.min(40, n | 0));
   const seed = 'journey-' + stage;
-  const crops = stage < 4 ? ['turnip'] : stage < 9 ? ['turnip', 'carrot'] : ['turnip', 'carrot', 'pumpkin'];
-  const recipes = stage < 6 ? [] : stage < 12 ? ['salad'] : ['salad', 'pie'];
+  // Carrots arrive at stage 2 so the second stage is visibly new; pumpkins at 6, salads at 4, pies at 10.
+  const crops = stage < 2 ? ['turnip'] : stage < 6 ? ['turnip', 'carrot'] : ['turnip', 'carrot', 'pumpkin'];
+  const recipes = stage < 4 ? [] : stage < 10 ? ['salad'] : ['salad', 'pie'];
   const mastery = stage % 5 === 0;
   const cfg = defaultConfig('journey', seed, {
     maxTicks: Math.min(150, 40 + stage * 3),
@@ -427,7 +526,7 @@ function journeyStage(n) {
 }
 
 return {
-  SCHEMA_VERSION, CONTENT_VERSION, CROPS, RECIPES, SEASONS, SEASON_TICKS, WITHER_TICKS,
+  SCHEMA_VERSION, CONTENT_VERSION, CROPS, RECIPES, ANIMALS, PRODUCTS, GREENHOUSE_CROPS, SEASONS, SEASON_TICKS, WITHER_TICKS,
   seasonAt, defaultConfig, createSession, check, legalActions, apply, computeScore,
   stateHash, serialize, deserialize, migrate, validateContent, dailySeed, journeyStage,
   fnv, stableStringify,

@@ -386,7 +386,35 @@ const pumpkinStemMat = new MeshStandardMaterial({ color: 0x4a7a3a });
 function buildCropMesh(crop: string, stage: number): Group {
   const g = new Group();
   const h = [0.35, 0.7, 1.0][stage]!;
-  if (crop === "pumpkin") {
+  if (crop === "lettuce") {
+    const leaves = 3 + stage * 3;
+    const leafGeo = new SphereGeometry(0.1 + stage * 0.065, 10, 6);
+    for (let i = 0; i < leaves; i++) {
+      const leaf = new Mesh(leafGeo, i % 2 === 0 ? leafMat : sproutMat);
+      const angle = i * 2.4;
+      const radius = (i / leaves) * (0.12 + stage * 0.14);
+      leaf.position.set(Math.cos(angle) * radius, 0.42 + (1 - i / leaves) * h * 0.23, Math.sin(angle) * radius);
+      leaf.scale.set(1.5, 0.48, 0.82);
+      leaf.rotation.set(0, -angle, 0.35);
+      leaf.castShadow = true;
+      g.add(leaf);
+    }
+  } else if (crop === "peas") {
+    const stem = new Mesh(new CylinderGeometry(0.028, 0.045, h, 6), stemMat);
+    stem.position.y = h / 2 + 0.3;
+    stem.castShadow = true;
+    g.add(stem);
+    const podGeo = new SphereGeometry(0.12, 10, 6);
+    for (let i = 0; i <= stage; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const pod = new Mesh(podGeo, stage === 2 ? stemMat : leafMat);
+      pod.position.set(side * 0.13, 0.38 + h * (i + 1) / (stage + 1), side * 0.08);
+      pod.scale.set(0.66, stage === 2 ? 2.1 : 0.8, 0.72);
+      pod.rotation.z = side * 0.65;
+      pod.castShadow = true;
+      g.add(pod);
+    }
+  } else if (crop === "pumpkin") {
     if (stage < 2) {
       const sprout = new Mesh(new ConeGeometry(0.16, h, 6), sproutMat);
       sprout.position.y = h / 2 + 0.3; sprout.castShadow = true; g.add(sprout);

@@ -11,7 +11,7 @@
 // errors or warnings, the runtime's error screen, or a round that does not finish.
 //   node tools/browser-play.mjs [GAME_DIR] [--shots OUT_DIR]
 // Serves GAME_DIR on loopback (never tests/, tools/ or dot-names), the engine
-// itself from wiki.starhermit.com as the loader pins it.
+// itself from engine.starhermit.com as the loader pins it.
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { existsSync, readFileSync, readdirSync, statSync, mkdirSync } from 'node:fs';
@@ -72,7 +72,7 @@ function learnSteps(touch) {
   const n = state.plots.length;
   while (!state.terminalReason) {
     const a = pick(state);
-    if (a.type === 'wait') out.push(touch ? ['role', '⏳ Wait'] : ['key', 'Space']);
+    if (a.type === 'wait') out.push(['role', '⏳ Wait']);
     else if (a.type === 'fulfill') {
       const o = state.orders.find((x) => x.id === a.orderId);
       const name = `Fulfill order for ${Object.entries(o.needs).map(([k, c]) => `${c}× ${NAMES[k]}`).join(', ')}, reward ${o.reward} coins`;
@@ -82,17 +82,10 @@ function learnSteps(touch) {
       if (touch && state.ordersFulfilled + 1 < state.goalOrders) out.push(['role', 'Close panel']);
     } else {
       const t = a.type === 'plant' ? a.crop : a.type;
-      if (touch) {
-        if (tool !== t) out.push(['role', TOOL_BTN[t]]);
-        out.push(['plot', a.plot]);
-      } else {
-        if (tool !== t) out.push(['key', TOOL_KEY[t]]);
-        if (sel < 0) { out.push(['key', 'ArrowRight']); sel = 1; }
-        const fwd = (a.plot - sel + n) % n, back = (sel - a.plot + n) % n;
-        for (let i = 0; i < Math.min(fwd, back); i++) out.push(['key', fwd <= back ? 'ArrowRight' : 'ArrowLeft']);
-        sel = a.plot;
-        out.push(['key', 'Enter']);
-      }
+      // Buttons only, on every layout: with a button focused, a bare Enter or Space activates that button (Pause, say)
+      // instead of reaching the game's key bindings, so the plot mirror's buttons are the reliable way to play.
+      if (tool !== t) out.push(['role', TOOL_BTN[t]]);
+      out.push(['plot', a.plot]);
       tool = t;
     }
     out.push(['wait', 250]);
@@ -111,11 +104,29 @@ const desktopExtra = [
   ['drag', 0.25], ['wait', 800], ['shot', 'orbit'], ['key', 'KeyC'], ['wait', 500],
   ['key', 'KeyP'], ['wait', 800], ['shot', 'paused'], ['expect', 'Paused'],
 ];
+const practiceCrops = [
+  ['role', '▶ Play'], ['wait', 1000], ['role', 'Practice'], ['wait', 1000], ['role', 'Start'], ['wait', 2500],
+  ['role', 'Lettuce'], ['plot', 0], ['expect-plot', 'Plot 1: Lettuce, needs water (0/2)'],
+  ['role', '💧 Water'], ['plot', 0], ['role', '⏳ Wait'], ['plot', 0], ['role', '⏳ Wait'],
+  ['expect-plot', 'Plot 1: Lettuce, ready to harvest'], ['role', '🧺 Harvest'], ['plot', 0],
+  ['role', 'Peas'], ['plot', 1], ['expect-plot', 'Plot 2: Peas, needs water (0/4)'], ['role', '💧 Water'],
+  ...Array.from({ length: 4 }, () => [['plot', 1], ['role', '⏳ Wait']]).flat(),
+  ['expect-plot', 'Plot 2: Peas, ready to harvest'], ['shot', 'peas-ready'], ['role', '🧺 Harvest'], ['plot', 1],
+  ['expect', 'Time 16/90'], ['role', 'Open inventory and actions panel'], ['wait', 500],
+  ['expect', 'Lettuce × 1'], ['expect', 'Peas × 1'], ['shot', 'crop-inventory'],
+];
+const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 };
+const landscape = { viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 };
 const views = [
   { name: 'desktop', viewport: { width: 1366, height: 768 }, steps: [...lesson(false), ...desktopExtra] },
-  { name: 'phone', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3, steps: lesson(true) },
-  { name: 'landscape', viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3, steps: lesson(true) },
+  { name: 'phone', ...phone, steps: lesson(true) },
+  { name: 'landscape', ...landscape, steps: lesson(true) },
+  { name: 'practice-phone', ...phone, steps: practiceCrops },
+  { name: 'practice-landscape', ...landscape, steps: practiceCrops },
 ];
+const wanted = opt('--view', null)?.split(',');
+const selectedViews = wanted ? views.filter(({ name }) => wanted.includes(name)) : views;
+if (selectedViews.length === 0) throw new Error('No requested browser views matched');
 
 /** A plot's window point in the playfield (native/render.ts camera: fov 38 widened under a 0.85 aspect, the
  * authored position and target; the 12-plot field). */
@@ -135,13 +146,15 @@ function plotPoint(rect, index, count = 12) {
   return { x: rect.x + (nx + 1) / 2 * rect.width, y: rect.y + (1 - ny) / 2 * rect.height };
 }
 
-const { launchChrome } = await import('/home/albert/games/tools/gpu-chrome.mjs');
+const { launchChrome } = await import(process.env.STARHERMIT_CHROME_HELPER || '/home/albert/games/tools/gpu-chrome.mjs');
 const { browser, gpu, close } = await launchChrome(chromium);
 console.log(`# chrome on ${gpu}`);
 let failed = false;
-for (const v of views) {
+for (const v of selectedViews) {
   const ctx = await browser.newContext({ viewport: v.viewport, isMobile: v.isMobile, hasTouch: v.hasTouch, deviceScaleFactor: v.deviceScaleFactor });
   const page = await ctx.newPage();
+  // Supply the clock locally and keep guest UI checks off the live platform.
+  await page.route('https://api.starhermit.com/**', (route) => route.fulfill({ status: 503, body: '{}' }));
   const problems = [];
   const environment = /^No available adapters\.$|GL Driver Message/;
   page.on('console', (m) => {
@@ -153,13 +166,30 @@ for (const v of views) {
   await page.goto(url, { waitUntil: 'load', timeout: 120000 });
   const started = await page.waitForFunction(() => ['running', 'error'].includes(document.documentElement.dataset.starhermit), null, { timeout: 90000 }).then(() => true, () => false);
   await page.waitForTimeout(4000); // the first press can be lost while the runtime starts up
-  const press = async (loc) => (v.hasTouch ? loc.tap({ timeout: 10000 }) : loc.click({ timeout: 10000 }));
+  // Keyboard activation (focus the mirror button, press Enter) is the reliable press on the cluster's software Chrome, where
+  // pointer presses aimed at the accessibility mirror often land on another drawn button (Daily, Pause) or are dropped.
+  const press = async (loc) => {
+    await loc.waitFor({ timeout: 40000 });
+    await loc.focus({ timeout: 40000 }); await page.waitForTimeout(150); await page.keyboard.down('Enter'); await page.waitForTimeout(150); await page.keyboard.up('Enter');
+    // Measured: ~2 s per press keeps the software Chrome's frames, the plot mirror and the game in step (faster presses pile up
+    // and a late Enter lands on whichever button has focus, Pause included).
+    await page.waitForTimeout(2000);
+  };
   for (const [op, a] of v.steps) {
     try {
-      if (op === 'key') { await page.keyboard.down(a); await page.waitForTimeout(80); await page.keyboard.up(a); await page.waitForTimeout(80); }
+      if (op === 'key') { await page.keyboard.down(a); await page.waitForTimeout(350); await page.keyboard.up(a); await page.waitForTimeout(350); }
       if (op === 'wait') await page.waitForTimeout(a);
-      if (op === 'role') await press(page.getByRole('button', { name: a, exact: true }).first());
+      if (op === 'role') {
+        const loc = page.getByRole('button', { name: a, exact: true }).first();
+        await press(loc);
+        // Menu buttons vanish once they act. Keyboard Enter always lands (measured), but the screen can take ~20 s to change on
+        // the cluster's software Chrome, so wait for the button to go instead of pressing again (a second Enter would hit
+        // whatever the next screen focuses first).
+        if (['▶ Play', 'Learn', 'Start', 'Home', 'Practice'].includes(a)) await loc.waitFor({ state: 'detached', timeout: 60000 }).catch(() => {});
+      }
       if (op === 'plot') await press(page.getByRole('button', { name: new RegExp(`^(Empty plot ${a + 1}|Plot ${a + 1}:)`) }).first());
+      if ((op === 'role' || op === 'plot') && v.steps === practiceCrops) await page.waitForTimeout(180);
+      if (op === 'expect-plot') await page.getByRole('button', { name: a }).first().waitFor({ timeout: 30000 });
       if (op === 'field' || op === 'drag') {
         const box = await page.getByText('Meadowstead playfield').first().boundingBox({ timeout: 5000 }).catch(() => null)
           ?? await page.getByLabel('Meadowstead playfield').first().boundingBox({ timeout: 5000 }).catch(() => null);
@@ -172,7 +202,8 @@ for (const v of views) {
           await page.mouse.up();
         }
       }
-      if (op === 'expect' && !(await page.getByText(a).count().catch(() => 0)) && !(await page.getByRole('heading', { name: a }).count().catch(() => 0))) problems.push(`expected "${a}" on screen`);
+      // Waits (software-rendered frames are slow on the cluster) instead of counting once after a fixed pause.
+      if (op === 'expect') await page.getByText(a).or(page.getByRole('heading', { name: a })).first().waitFor({ timeout: 60000 }).catch(() => problems.push(`expected "${a}" on screen`));
       if (op === 'shot' && shots) { mkdirSync(shots, { recursive: true }); await page.screenshot({ path: join(shots, `${v.name}-${a}.png`) }); }
     } catch (e) { problems.push(`${op} ${typeof a === 'string' ? a : JSON.stringify(a)}: ${e.message.split('\n')[0]}`); }
   }
@@ -181,6 +212,10 @@ for (const v of views) {
   failed ||= !ok;
   console.log(`${ok ? 'ok' : 'not ok'} - ${v.name} played: started=${started} state=${state || '-'}`);
   for (const p of problems) console.log(`  ${p}`);
+  if (!ok) {
+    const tree = await page.locator('body').ariaSnapshot({ timeout: 5000 }).catch((e) => 'no snapshot: ' + e.message.split('\n')[0]);
+    console.log('  page at the end:\n' + String(tree).split('\n').slice(0, 40).map((l) => '    ' + l).join('\n'));
+  }
   await ctx.close();
 }
 await close();

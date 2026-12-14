@@ -71,6 +71,7 @@ until 120 Results
 frames 10
 expect Homestead goal complete
 save journey-results
+frames 120
 click =Next →
 until 60 Stage 2/40
 frames 10

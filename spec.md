@@ -16,7 +16,7 @@ same decision.
 | Genre | Turn-based resource puzzle / cozy farm management |
 | Players | 1 (asynchronous competition via shared seeds and leaderboards) |
 | Session length | 2–6 minutes (Journey stage), 6–10 minutes (Daily, Score Chase) |
-| Platforms | StarHermit engine script game (engine 1.55.0, `engine.minor=55`): natively in the StarHermit client, in browsers through the engine's web runtime; keyboard, mouse, touch and gamepad |
+| Platforms | StarHermit engine script game (engine 1.62.0, `engine.minor=62`): natively in the StarHermit client, in browsers through the engine's web runtime; keyboard, mouse, touch and gamepad |
 | Rendering | `starhermit:scene` (the old three.js scene, ported) behind a `starhermit:ui` HUD, plus an accessible plot mirror that plays the whole game |
 | Persistence | The game's save (`starhermit:storage` `saves`: on the device and in the player's cloud slot), engine settings for the game's options |
 
@@ -24,7 +24,7 @@ same decision.
 
 | Path | Role |
 |---|---|
-| `starhermit.txt` | Manifest: entry `native/main.ts`, engine 1.55.0 / minor 32, capabilities `platform,storage,clipboard`, `control.*` and `engine.gamepad.*` |
+| `starhermit.txt` | Manifest: entry `native/main.ts`, engine 1.62.0 / minor 62, capabilities `platform,storage,clipboard`, `control.*` and `engine.gamepad.*` |
 | `native/main.ts` | Entry: session (commands, undo, replay log and envelope, snapshot, tutorial, achievements, journey/daily progress, local board, leaderboard post), screen stack, input |
 | `native/screens.ts` | Every screen and the play layout (status bar, rails or drawers, tool tray, plot mirror, banners) |
 | `native/render.ts` | The homestead scene, camera fitted into the playfield, picking |
@@ -81,6 +81,7 @@ is real, but the pleasure is squeezing two more orders out of the same 90 ticks.
   plant → water → keep watering to harvest → fulfill an order → fulfill two to finish. Each step advances
   only when the matching command actually succeeds (`tutorialOnCommand`, `native/main.ts`), so the player
   cannot skim past a mechanic without performing it. Every step is also announced to screen readers.
+  The Learn session has no season lock, so a slow first-time player can plant any allowed crop in any season without a refusal mid-lesson; every other mode keeps the lock.
 - **Journey stage 1** (the default one-click path from the title) is the tutorial-by-constraint: turnips
   only, no recipes, 8 plots, 2 orders, easy difficulty, 43 ticks. The Orders panel opens already asking for
   turnips, the Craft panel says "No recipes unlocked in this session", and the Hint button (`?`) names the
@@ -108,8 +109,19 @@ All rules live in `js/rules.js` and are shared verbatim by the client and `serve
 - **Plot** — `{ crop: null | { type, age, watered, thirsty, ready } }`; `plotCount` is 8–16 in shipped
   configs, laid out 4 per row (`PLOT_COLS`, `native/render.ts`).
 - **Crops** (`CROPS`): turnip (grow 2, value 4, spring/autumn), carrot (grow 3, value 6, spring/summer),
-  pumpkin (grow 5, value 10, summer/autumn). **Recipes** (`RECIPES`): Garden Salad = turnip + carrot, value
-  14; Harvest Pie = 2 pumpkin + carrot, value 26.
+  pumpkin (grow 5, value 10, summer/autumn). New Practice runs also offer lettuce (grow 2, value 5, spring/autumn,
+  withers after 3 dry ticks) and peas (grow 4, value 8, spring/summer, wither after 6 dry ticks) as seeds and delivery goods.
+  **Recipes** (`RECIPES`): Garden Salad = turnip + carrot, value 14. Harvest Pie = 2 pumpkin + carrot, value 26.
+- **Barn** (opt-in `config.barn`, on in new Practice runs; absent from other sessions and saves) —
+  `state.barn = { pens, coats }`. Three pens, one animal each (`ANIMALS`): hen → egg (2 fed ticks, value 5),
+  cow → milk (3, value 8), sheep → wool (3, value 10). A pen is `{ animal, fed, progress, care, ready, young }`.
+  `feed {pen}` spends one turnip (or, with none, one carrot, so summer is covered); each tick a fed animal advances `progress` and `care`, an unfed one resets `care`.
+  At `cycle` the product is `ready`; `collect {pen}` moves it to the inventory. Six fed ticks in a row raise a young
+  animal in a seeded coat the barn has not seen (nine coats): `born` event, `young` set, `coats` grows, and one
+  special order (`coat` field, 2 of that product, reward 3×value + 10) is added beyond the three live orders and is
+  not replaced when fulfilled. Products are also ordinary order goods. Each coat found scores 30 (`coats` in the score).
+  Rejections: `no-such-pen`, `product-waiting`, `already-fed`, `no-feed`, `nothing-to-collect`. The Barn panel
+  (right rail / inventory drawer) has one button per pen (feed, or collect when ready), with a ★ for a raised coat.
 - **Orders** — exactly `ACTIVE_ORDERS` = 3 live, each `{ id, needs, reward, score }`.
 - **Seasons** — `seasonAt(tick) = [spring, summer, autumn][floor(tick/15) % 3]`.
 
@@ -125,6 +137,8 @@ is used identically by the hint button, the tutorial, the content validator bot 
 | `harvest {plot}` | plot holds a crop with `ready` | `no-such-plot`, `no-crop`, `not-ready` |
 | `craft {recipe}` | recipe in `allowedRecipes` and inventory covers `needs` | `unknown-recipe`, `recipe-not-unlocked`, `missing-ingredients` |
 | `fulfill {orderId}` | order live and inventory covers `needs` | `no-such-order`, `missing-items` |
+| `feed {pen}` (barn) | pen exists, not `ready`, not already fed, a turnip or carrot in inventory | `no-such-pen`, `product-waiting`, `already-fed`, `no-feed` |
+| `collect {pen}` (barn) | pen is `ready` | `no-such-pen`, `nothing-to-collect` |
 | `wait` | always (while not terminal) | — |
 
 Any command in a terminal session returns `session-over`; a malformed one returns `malformed-command` or
@@ -144,7 +158,7 @@ banner and pushed to the assertive live region.
    `waited`).
 4. `advanceTime`: `tick += 1`, then for every plot **except the one just acted on** — a watered crop ages one,
    clears `watered`, resets `thirsty` and becomes `ready` at `age >= grow` (`grown`); an unwatered crop
-   increments `thirsty` and is destroyed at `thirsty >= 4` (`withered`).
+   increments `thirsty` and is destroyed at its dry limit (`withered`). The default is 4 dry ticks.
 5. Push the command id (log capped at 512).
 6. `finishIfTerminal`: `goal-complete` at `ordersFulfilled >= goalOrders`, else `time-up` at
    `tick >= maxTicks`; on terminal, freeze `state.score` and emit `terminal`.
@@ -209,7 +223,7 @@ available action, in the order fulfill → harvest → water → craft → plant
 budget grows more slowly than the order goal, so pressure rises with stage number.
 
 **Journey progression.** 40 stages from `journeyStage(n)`; mechanics arrive isolated then combine — turnips
-alone (1–3), + carrots (4–5), + Garden Salad (6–8), + pumpkins (9–11), + Harvest Pie (12+). Every fifth stage
+alone (1), + carrots (2–5), + Garden Salad (4–9), + pumpkins (6+), + Harvest Pie (10+). Every fifth stage
 is a **mastery stage**: the field shrinks to 8 plots while the order goal climbs, testing rotation rather than
 breadth. A stage unlocks the next only on `goal-complete`, and only when it is the player's current stage.
 
@@ -232,6 +246,7 @@ Keyboard bindings opens the rebind dialog).
 | Move plot selection (wraps; up/down jump a row of 4) | ← → ↑ ↓ | D-pad / left stick |
 | Use the current tool on the selected plot | Enter | South |
 | Turnip / Carrot / Pumpkin seeds | 1 / 2 / 3 | Left shoulder / right shoulder / left trigger |
+| Lettuce / Pea seeds (Practice) | 4 / 5 | Focus and activate the seed button |
 | Water / Harvest | W / H | North / West |
 | Wait one tick | Space | Right trigger |
 | Undo (Practice, Learn) | U | Select |
@@ -408,9 +423,13 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Results and phone status
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+After a won Journey stage the results name any crop or recipe the next stage unlocks (carrots arrive at stage 2, salads at 4, pumpkins at 6, pies at 10). A won run shows one to three stars under the headline (three with at least half the time left, two with at least a quarter, otherwise one). The results screen shows the player's best local score for the same mode and seed under the headline ("New personal best!" when this run ties or beats it, otherwise "Personal best: n"). The status bar's season chip adds the next season and the ticks until it ("Spring → Summer (3)") in the last four ticks of a season. On compact (phone) layouts the status bar adds an "Orders done/goal" chip, so progress toward the goal is visible without opening the orders drawer.
+
+## Engine 1.62.0
+
+Browser play uses the StarHermit 1.62.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -420,4 +439,8 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+On engine 1.55.0 and later, slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+
+The engine's Graphics options offer Auto and Custom. Custom can reduce shadows, anti-aliasing, ambient occlusion,
+bloom and color grading from the scene's base level. On browsers that support WebGPU timestamp queries, Auto can
+use GPU timings to choose its render scale.

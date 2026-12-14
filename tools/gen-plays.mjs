@@ -112,6 +112,19 @@ function write(name, header, body) {
   ]);
 }
 {
+  // Practice's greenhouse bed: out-of-season lettuce in the last plot after fifteen waits.
+  const waits = Array.from({ length: R.SEASON_TICKS }, () => ['key Space 1', 'frames 2']).flat();
+  write('greenhouse.play', 'Desktop: a Practice run waits into summer, then plants out-of-season lettuce in the greenhouse bed (the last plot).', [
+    '# viewport 1280x800@1',
+    'until 300 =▶ Play', 'frames 20', 'click =▶ Play', 'until 60 Choose a mode', 'frames 10',
+    'click =Practice', 'until 60 Session setup', 'frames 10', 'click =Start', 'until 120 Time 0/90', 'frames 30',
+    ...waits, `until 60 Time ${R.SEASON_TICKS}/90`,
+    'key Digit4 1', 'frames 2', 'key ArrowLeft 1', 'frames 2', 'key Enter 1',
+    'until 60 =Plot 12: Lettuce, needs water (0/2), selected', 'frames 10', 'save greenhouse-planted',
+    'key Escape 1', 'until 60 Paused', 'frames 10', 'click =🚪 Leave', 'until 60 =▶ Play',
+  ]);
+}
+{
   const { lines } = playLines(R.defaultConfig('challenge', 'challenge-small', { plotCount: 8, maxTicks: 90, goalOrders: 6 }), { maxActions: 20, drawers: true });
   write('landscape.play', 'Phone landscape: the Small field challenge (variant picked by keyboard), twenty bot actions, a hint, Pause, Restart, Leave.', [
     '# viewport 844x390@1',

@@ -41,6 +41,8 @@ export const app = {
   banner: null as null | { text: string; until: number },
   caption: null as null | { text: string; until: number },
   lastAchievement: null as string | null,
+  /** When the results screen opened: its buttons ignore presses for a moment so a stray Enter cannot skip it. */
+  resultsAt: 0,
   /** The results' leaderboard line (a function: it follows a language change). */
   note: null as null | (() => string),
   tool: null as Tool | null,
@@ -79,7 +81,8 @@ function opened(focus: string | null): void {
 export const fresh = (n = 1): boolean => frame().frame - app.openedFrame <= n;
 
 // ------------------------------------------------------------------ text
-export const ITEM_NAMES: Record<string, string> = { turnip: N("Turnip"), carrot: N("Carrot"), pumpkin: N("Pumpkin"), salad: N("Garden Salad"), pie: N("Harvest Pie") };
+export const ITEM_NAMES: Record<string, string> = { turnip: N("Turnip"), carrot: N("Carrot"), pumpkin: N("Pumpkin"), lettuce: N("Lettuce"), peas: N("Peas"), salad: N("Garden Salad"), pie: N("Harvest Pie"), egg: N("Egg"), milk: N("Milk"), wool: N("Wool"), hen: N("Hen"), cow: N("Cow"), sheep: N("Sheep") };
+export const COAT_NAMES: Record<string, string> = { brown: N("brown"), speckled: N("speckled"), golden: N("golden"), spotted: N("spotted"), chestnut: N("chestnut"), cream: N("cream"), white: N("white"), grey: N("grey"), black: N("black") };
 export const SEASON_NAMES: Record<string, string> = { spring: N("Spring"), summer: N("Summer"), autumn: N("Autumn") };
 export const MODE_NAMES: Record<string, string> = { learn: N("Learn"), journey: N("Journey"), daily: N("Daily"), practice: N("Practice"), challenge: N("Challenge"), score: N("Score Chase") };
 export function itemName(k: string): string { return ITEM_NAMES[k] ? T(ITEM_NAMES[k]!) : (R.CROPS[k]?.name ?? R.RECIPES[k]?.name ?? k); }
@@ -99,6 +102,10 @@ const ERROR_TEXT: Record<string, string> = {
   "duplicate-command": N("That action was already applied."),
   "undo-not-allowed": N("Undo is only available in Practice mode."),
   "nothing-to-undo": N("Nothing to undo."),
+  "product-waiting": N("Collect the product first."),
+  "already-fed": N("That animal is already fed."),
+  "no-feed": N("You need a turnip or a carrot to feed the animals."),
+  "nothing-to-collect": N("Nothing to collect yet."),
 };
 export function announce(text: string): void { if (text) ui.announce(text.slice(0, 600)); }
 let toastNow: ui.Toast | null = null;
@@ -248,6 +255,10 @@ export const session = {
         p.lifetimeCoins += ev.reward ?? 0;
         if (p.lifetimeCoins >= 5000) unlockAchievement("homestead_restored");
         platform.saveProgress(); break;
+      case "fed": audio.sfx("water"); break;
+      case "collected": audio.sfx("harvest"); break;
+      case "product-ready": audio.sfx("grown"); break;
+      case "born": audio.sfx("fulfill"); banner(T("A {coat} {animal} was born! A special order is waiting.", { coat: T(COAT_NAMES[ev.coat!] ?? ev.coat!), animal: itemName(ev.animal!) }), 6); break;
       case "grown": audio.sfx("grown"); break;
       case "withered": audio.sfx("wither"); break;
       case "terminal": audio.sfx("terminal"); break;
@@ -441,12 +452,16 @@ export function activatePlot(i: number): void {
   }
 }
 export const TOOL_NAMES: Record<string, string> = { turnip: N("🌱 Turnip"), carrot: N("🥕 Carrot"), pumpkin: N("🎃 Pumpkin"), water: N("💧 Water"), harvest: N("🧺 Harvest") };
+export const practiceSeeds = ["lettuce", "peas"] as const;
+export function toolName(key: string): string {
+  return TOOL_NAMES[key] ? T(TOOL_NAMES[key]) : itemName(key);
+}
 export function toolKey(t: Tool | null): string | null { return t ? (t.type === "plant" ? t.crop : t.type) : null; }
 /** main.js setTool: picks a tool (again: puts it down). */
 export function setTool(key: string | null): void {
   if (!key || toolKey(app.tool) === key) { app.tool = null; return; }
   app.tool = key === "water" || key === "harvest" ? { type: key } : { type: "plant", crop: key };
-  announce(T("Tool selected: {tool}", { tool: T(TOOL_NAMES[key]!) }));
+  announce(T("Tool selected: {tool}", { tool: toolName(key) }));
 }
 export function toolAllowed(key: string): boolean {
   const st = session.state;
@@ -467,6 +482,7 @@ function showResults(): void {
   const st = session.state!;
   const s = st.score!;
   announce(T("Session over. {headline} Total score {total}.", { headline: resultsHeadline(), total: s.total }));
+  app.resultsAt = platform.nowMs();
   goTo("results", "btn-retry");
 }
 export function resultsHeadline(): string {
@@ -496,6 +512,7 @@ export function openSetup(mode: string): void {
     cfg = R.defaultConfig("daily", R.dailySeed(date), { maxTicks: 100, goalOrders: 8, difficulty: "normal" });
   } else if (mode === "practice") {
     cfg = R.defaultConfig("practice", "practice-" + Math.floor(Math.random() * 1e9), { assists: { hints: true, undo: true } });
+    cfg.allowedCrops.push(...practiceSeeds);
   } else if (mode === "challenge") {
     cfg = R.defaultConfig("challenge", "challenge-blitz", { maxTicks: 40, goalOrders: 5, plotCount: 8, difficulty: "normal" });
   } else {
@@ -513,7 +530,7 @@ export function startPending(): void {
     const d = pend.difficulty;
     cfg = R.defaultConfig("practice", cfg.seed, {
       difficulty: d, maxTicks: d === "easy" ? 120 : d === "hard" ? 70 : 90, goalOrders: d === "easy" ? 4 : d === "hard" ? 10 : 6,
-      assists: { hints: true, undo: true },
+      allowedCrops: cfg.allowedCrops, assists: { hints: true, undo: true }, greenhouse: true, barn: true,
     });
   } else if (cfg.mode === "challenge") {
     if (pend.variant === "small") cfg = R.defaultConfig("challenge", "challenge-small", { plotCount: 8, maxTicks: 90, goalOrders: 6 });
@@ -594,7 +611,7 @@ onAction((e) => {
     case "up": if (!uiKeys) selectPlot((at + n - PLOT_COLS) % n); break;
     case "down": if (!uiKeys) selectPlot((at + PLOT_COLS) % n); break;
     case "activate": if (!uiKeys && app.selectedPlot >= 0) activatePlot(app.selectedPlot); break;
-    case "turnip": case "carrot": case "pumpkin": case "water": case "harvest":
+    case "turnip": case "carrot": case "pumpkin": case "lettuce": case "peas": case "water": case "harvest":
       if (toolAllowed(e.action)) setTool(toolKey(app.tool) === e.action ? null : e.action);
       break;
     case "wait": if (!uiKeys) wait(); break;

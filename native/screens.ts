@@ -39,7 +39,7 @@ import * as render from "./render.ts";
 import {
   ACHIEVEMENTS, achievementName, activatePlot, app, backScreen, canUndo, copyInvite, copySeed, fresh, goTo, itemName, keysFor, leave,
   MODE_NAMES, objectiveText, openSetup, options, pauseGame, plotLabel, pointerActivation, restart, resultsHeadline, resume, scoreSoFar,
-  SEASON_NAMES, selectPlot, session, setTool, showHint, showNext, showScreen, signIn, skipTutorial, startPending, toolAllowed, toolKey,
+  practiceSeeds, SEASON_NAMES, selectPlot, session, setTool, showHint, showNext, showScreen, signIn, skipTutorial, startPending, toolAllowed, toolKey, toolName,
   tutorialText, wait, type Screen,
 } from "./main.ts";
 
@@ -236,7 +236,7 @@ function setupScreen(w: number): void {
     const done = platform.progress.completedDailies[pend.date];
     if (done) p(T("Completed today: {points} points. You can replay to improve.", { points: done }), "fine");
   } else if (cfg.mode === "practice") {
-    p(T("Relaxed play with undo. Unranked, no effect on ratings."));
+    p(T("Relaxed play with undo. Unranked, no effect on ratings. Includes a barn: feed animals turnips, collect eggs, milk and wool, and raise rare coats."));
     choice("opt-difficulty", T("Difficulty"), [["easy", N("Easy")], ["normal", N("Normal")], ["hard", N("Hard")]], pend.difficulty, (v) => { pend.difficulty = v; }, w);
   } else if (cfg.mode === "challenge") {
     p(T("<b>Blitz:</b> fulfill 5 orders in only 40 ticks. Ranked: no."));
@@ -273,8 +273,20 @@ function resultsScreen(w: number, L: Layout): void {
       .column("results-art", () => undefined, { width: aw, height: ah });
   }
   para(resultsHeadline(), w, "headline", "results-headline", true);
+  if (st.terminalReason === "goal-complete") {
+    const left = (st.maxTicks - st.tick) / st.maxTicks, stars = left >= 0.5 ? 3 : left >= 0.25 ? 2 : 1;
+    para("★".repeat(stars) + "☆".repeat(3 - stars) + " " + T("{n} of 3 stars", { n: stars }), w, "headline", "results-stars", true);
+  }
+  const stageNo = session.config?.stage;
+  if (st.mode === "journey" && st.terminalReason === "goal-complete" && stageNo != null && stageNo < 40) {
+    const now = R.journeyStage(stageNo), next = R.journeyStage(stageNo + 1);
+    const fresh_ = [...next.allowedCrops.filter((c) => !now.allowedCrops.includes(c)), ...next.allowedRecipes.filter((c) => !now.allowedRecipes.includes(c))];
+    if (fresh_.length) para(T("New in the next stage: {items}", { items: fresh_.map((k) => itemName(k)).join(", ") }), w, "headline", "results-unlock", true);
+  }
+  const best = personalBest(st.mode, st.seed);
+  if (best != null) para(s.total >= best ? T("New personal best!") : T("Personal best: {n}", { n: best }), w, "fine", "results-best", true);
   const tw2 = Math.min(w, 360);
-  const labels: [string, string][] = [["orders", N("Orders")], ["harvests", N("Harvests")], ["crafting", N("Crafting")], ["coins", N("Coins")], ["variety", N("Crop variety")], ["timeBonus", N("Time bonus")]];
+  const labels: [string, string][] = [["orders", N("Orders")], ["harvests", N("Harvests")], ["crafting", N("Crafting")], ["coins", N("Coins")], ["variety", N("Crop variety")], ...(s.coats != null ? [["coats", N("Rare coats")] as [string, string]] : []), ["timeBonus", N("Time bonus")]];
   ui.id("score-breakdown").column(T("Score breakdown"), () => {
     for (const [k, label] of labels) scoreRow(`score-${k}`, T(label), String(s[k as keyof typeof s]), tw2, "score-v");
     scoreRow("score-total", T("Total"), String(s.total), tw2, "score-k");
@@ -282,10 +294,16 @@ function resultsScreen(w: number, L: Layout): void {
   const note = app.note?.();
   if (note) para(note, w, "fine", "results-lb", true);
   if (app.lastAchievement) para("🏅 " + achievementName(app.lastAchievement), w, "p", "achievements-earned", true);
-  const list: Btn[] = [{ id: "btn-retry", text: T("↻ Retry"), cls: "primary", act: restart }];
-  if (showNext()) list.push({ id: "btn-next", text: T("Next →"), act: () => openSetup("journey") });
-  list.push({ id: "btn-results-home", text: T("Home"), act: () => goTo("title", "btn-play") });
+  const settled = (f: () => void) => () => { if (platform.nowMs() - app.resultsAt >= 1200) f(); };
+  const list: Btn[] = [{ id: "btn-retry", text: T("↻ Retry"), cls: "primary", act: settled(restart) }];
+  if (showNext()) list.push({ id: "btn-next", text: T("Next →"), act: settled(() => openSetup("journey")) });
+  list.push({ id: "btn-results-home", text: T("Home"), act: settled(() => goTo("title", "btn-play")) });
   flow("results-actions", list, w);
+}
+/** The best local score for this mode and seed (the finished run is already on the board), or null. */
+function personalBest(mode: string, seed: string): number | null {
+  const rows = platform.progress.localBoard.filter((r) => r.mode === mode && r.seed === seed);
+  return rows.length ? Math.max(...rows.map((r) => r.score)) : null;
 }
 function scoreRow(id: string, k: string, v: string, w: number, vcls: string): void {
   ui.row(id, () => {
@@ -347,7 +365,7 @@ function helpScreen(w: number): void {
   const cards: [string, string][] = [
     [T("Goal"), T("Fulfill orders before time runs out. Every action (plant, water, harvest, craft, wait) advances time by one tick.")],
     [T("Planting"), T("Pick a seed tool (keys 1–3) then a plot. Each crop grows only in its seasons — the banner shows the current season.")],
-    [T("Watering"), T("Crops grow one stage per tick only while watered. Water (W) after every action. A crop left thirsty for 4 ticks withers.")],
+    [T("Watering"), T("Crops grow one step each time you act, but only when watered. Keep watering until it is ready.")],
     [T("Harvest & Craft"), T("Harvest (H) ready crops into your inventory. Combine crops into goods like Garden Salad and Harvest Pie for higher order rewards.")],
     [T("Orders"), T("Orders are listed on the left. When you have the items, the order is highlighted — press Fulfill to earn coins and score.")],
     [T("Controls"), T("{move} move between plots, {act} acts, {wait} waits, {undo} undo (practice), {pause} pause, {hint} hint, {camera} reset camera, {back} back. Touch: tap a tool then a plot; drag to orbit the camera.", {
@@ -494,7 +512,13 @@ function profileScreen(w: number): void {
 
 // ------------------------------------------------------------------ play
 const ROW = 44;
-const TOOLS: [string, string][] = [["turnip", N("🌱 Turnip")], ["carrot", N("🥕 Carrot")], ["pumpkin", N("🎃 Pumpkin")], ["water", N("💧 Water")], ["harvest", N("🧺 Harvest")]];
+const PORTRAIT_PLOT_CELL_H = 46;
+const TOOLS = ["turnip", "carrot", "pumpkin", "water", "harvest"];
+/** The season, with the next one and the ticks until it in the last four ticks, so a turn never surprises the player. */
+function seasonChipText(tick: number): string {
+  const now = T(SEASON_NAMES[R.seasonAt(tick)]!), left = R.SEASON_TICKS - (tick % R.SEASON_TICKS);
+  return left <= 4 ? T("{season} → {next} ({n})", { season: now, next: T(SEASON_NAMES[R.seasonAt(tick + left)]!), n: left }) : now;
+}
 interface Chip { id: string; text: string; btn?: () => void; aria?: string }
 function chips(): Chip[] {
   const st = session.state!;
@@ -502,10 +526,11 @@ function chips(): Chip[] {
   const compact = !layoutNow().desktop;
   if (compact) list.push({ id: "btn-drawer-left", text: "📋", aria: T("Open objective and orders panel"), btn: () => { app.drawer = app.drawer === "left" ? null : "left"; } });
   list.push(
-    { id: "sb-season", text: T(SEASON_NAMES[R.seasonAt(st.tick)]!) },
+    { id: "sb-season", text: seasonChipText(st.tick) },
     { id: "sb-tick", text: T("Time {tick}/{max}", { tick: st.tick, max: st.maxTicks }) },
     { id: "sb-coins", text: "🪙 " + st.coins },
     { id: "sb-score", text: T("Score {n}", { n: scoreSoFar(st) }) },
+    ...(compact ? [{ id: "sb-goal", text: T("Orders {done}/{goal}", { done: st.ordersFulfilled, goal: st.goalOrders }) }] : []),
     { id: "sb-mode", text: T(MODE_NAMES[st.mode] ?? st.mode) },
   );
   if (platform.signedIn()) {
@@ -527,12 +552,14 @@ function chip(c: Chip, width: number | null = null): void {
 }
 interface ToolBtn { id: string; text: string; kbd: string; tool?: string; disabled?: boolean; act: () => void }
 function trayButtons(): ToolBtn[] {
-  const list: ToolBtn[] = TOOLS.map(([key, label]) => ({
-    id: `tool-${key}`, text: T(label), kbd: keysFor(key), tool: key, disabled: !toolAllowed(key),
+  const tool = (key: string): ToolBtn => ({
+    id: `tool-${key}`, text: toolName(key), kbd: keysFor(key), tool: key, disabled: !toolAllowed(key),
     act: () => setTool(toolKey(app.tool) === key ? null : key),
-  }));
+  });
+  const list = TOOLS.map(tool);
   list.push(
     { id: "tool-wait", text: T("⏳ Wait"), kbd: keysFor("wait"), act: wait },
+    ...practiceSeeds.filter(toolAllowed).map(tool),
     { id: "btn-undo", text: T("↩ Undo"), kbd: keysFor("undo"), disabled: !canUndo(), act: () => session.undo() },
     { id: "btn-hint", text: T("💡 Hint"), kbd: keysFor("hint"), act: showHint },
   );
@@ -563,14 +590,14 @@ function playScreen(L: Layout, inert: boolean): void {
     const colW = Math.min(150, Math.max(120, L.lw * 0.17));
     pf = { x: pad + colW + gap, y: pad, w: L.lw - 2 * pad - 2 * colW - 2 * gap, h: L.lh - 2 * pad };
     if (!inert) sideColumn("status-col", "top-start", pad, pad, colW, pf.h, () => cl.forEach((c) => chip(c, colW - 14)), L);
-    if (!inert) sideColumn("tool-col", "top-end", pad, pad, colW, pf.h, () => tools.forEach((b) => toolButton(b, colW - 14, false)), L);
+    if (!inert) sideColumn("tool-col", "top-end", pad, pad, colW, pf.h, () => tools.forEach((b) => toolButton(b, colW - 14, false)), L, 2);
   } else {
     const inner = L.lw - 2 * pad;
     const statusRows = wrapRows(cl.map(chipW), inner, 8);
     const statusH = statusRows.length * ROW + (statusRows.length - 1) * 8;
     const kbd = !L.portrait;
     let trayRowsN: number[];
-    if (L.portrait) trayRowsN = [3, 3, 2];
+    if (L.portrait) trayRowsN = tools.length > 8 ? [3, 3, 2, tools.length - 8] : [3, 3, 2];
     else trayRowsN = wrapRows(tools.map((b) => toolWidth(b, kbd)), inner, 8);
     const trayH = trayRowsN.length * ROW + (trayRowsN.length - 1) * 8;
     const railW = L.desktop ? 260 : 0;
@@ -606,10 +633,10 @@ function playScreen(L: Layout, inert: boolean): void {
   if (!L.desktop && app.drawer) drawer(L);
   tutorialBubble(L, pf);
 }
-function sideColumn(key: string, anchor: "top-start" | "top-end", x: number, y: number, w: number, h: number, build: () => void, L: Layout): void {
+function sideColumn(key: string, anchor: "top-start" | "top-end", x: number, y: number, w: number, h: number, build: () => void, L: Layout, spacing = 6): void {
   const natural = lastSize.get(key) ?? 0;
   ui.place(key, { anchor, x, y }, () => {
-    const body = (): void => { const r = ui.column(`${key}-col`, build, { spacing: 6, width: w - 14 }); lastSize.set(key, r.height / L.sc); };
+    const body = (): void => { const r = ui.column(`${key}-col`, build, { spacing, width: w - 14 }); lastSize.set(key, r.height / L.sc); };
     if (natural > h) ui.scrollArea(`${key}-scroll`, { width: w, height: h }, body);
     else body();
   });
@@ -679,6 +706,27 @@ function rightRail(w: number): void {
     }
     if (!st.allowedRecipes.length) para(T("No recipes unlocked in this session."), iw, "fine");
   });
+  if (st.barn) panel("panel-barn", w, (iw) => {
+    para(T("Barn"), iw, "h2");
+    st.barn!.pens.forEach((pen, i) => {
+      const a = R.ANIMALS[pen.animal]!;
+      const icon = pen.animal === "hen" ? "🐔" : pen.animal === "cow" ? "🐄" : "🐑";
+      const name = itemName(pen.animal), prod = itemName(a.product);
+      const star = pen.young ? " ★" : "";
+      const text = pen.ready ? T("{icon} {name}: {product} ready", { icon, name, product: prod }) + star
+        : pen.fed ? T("{icon} {name}: fed ({n}/{max})", { icon, name, n: pen.progress, max: a.cycle }) + star
+        : T("{icon} {name}: hungry ({n}/{max})", { icon, name, n: pen.progress, max: a.cycle }) + star;
+      const cmd = pen.ready ? { type: "collect", pen: i } : { type: "feed", pen: i };
+      const act = pen.ready ? T("Collect {product} from {name}", { product: prod, name }) : T("Feed {name}", { name });
+      const why = R.check(st, cmd);
+      const aria = T("{state}. {action}", { state: text, action: !why.ok && why.reason === "no-feed" ? T("You need a turnip or a carrot to feed the animals.") : act });
+      const hit = ui.style(__l10nStyle("btn"), __l10nStyle({ width: iw })).id(`pen-${i}`).button(aria, {
+        disabled: !R.check(st, cmd).ok, content: () => ui.style(__l10nStyle({ text: { align: "center", weight: "600" } })).paragraph(text, iw - 36),
+      });
+      if (hit && !fresh(0)) { session.command(cmd); if (pointerActivation()) ui.setFocus(null); }
+    });
+    para(T("Coats found: {n}", { n: st.barn!.coats.length }), iw, "fine");
+  });
   panel("panel-scores", w, (iw) => {
     para(T("Scores"), iw, "h2");
     button({ id: "btn-leaderboard", text: T("Leaderboards"), act: openLeaderboard }, iw);
@@ -723,7 +771,7 @@ function playfieldOverlays(pf: { x: number; y: number; w: number; h: number }, L
   const maxW = Math.min(L.portrait ? 216 : 320, pf.w - 16);
   const cw = Math.max(36, (maxW - 3 * g) / 4);
   const rows = Math.ceil(n / 4);
-  const cellH = L.portrait ? 40 : 44;
+  const cellH = L.portrait ? PORTRAIT_PLOT_CELL_H : 44;
   ui.place("board-mirror", { anchor: "top-start", x: pf.x + 8, y: pf.y + pf.h - 8 - rows * cellH - (rows - 1) * g }, () => ui.id("mirror-grid").grid(T("Farm plots"), () => {
     for (let i = 0; i < n; i++) {
       const c = st.plots[i]!.crop;
@@ -750,7 +798,7 @@ function tutorialBubble(L: Layout, pf: { x: number; y: number; w: number; h: num
   const text = tutorialText();
   if (!text || app.stack.length || app.drawer) return; // an open drawer is on top
   const w = Math.min(L.lw * 0.9, 480, pf.w - 16);
-  const mirrorTop = pf.y + pf.h - 8 - Math.ceil((session.state?.plots.length ?? 12) / 4) * (L.portrait ? 43 : 48);
+  const mirrorTop = pf.y + pf.h - 8 - Math.ceil((session.state?.plots.length ?? 12) / 4) * (L.portrait ? PORTRAIT_PLOT_CELL_H + 3 : 48);
   const at = L.landscape ? { anchor: "top-start" as const, x: pf.x + (pf.w - w) / 2, y: pf.y + 56 }
     : { anchor: "bottom-start" as const, x: pf.x + (pf.w - w) / 2, y: L.lh - mirrorTop + 8 };
   ui.place("tutorial-bubble", at, () => ui.id("tutorial-col").column(T("Tutorial"), () => {

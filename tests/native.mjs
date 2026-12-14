@@ -4,8 +4,8 @@
 // as a signed-out offscreen run (--render-check) that drives the real UI.
 // Also checks that the committed web index (starhermit-files.json) matches
 // the files, i.e. that `npm run package` ran after the last change. STARHERMIT
-// names the runtime (default: the published 1.47.0 Linux runtime under
-// ~/sh/runtime); TSC the TypeScript compiler (default ~/sh/runtime/ts).
+// names the runtime (default: the published 1.62.0 Linux runtime under
+// ~/tools-bin); TSC the TypeScript compiler (default ~/sh/runtime/ts).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const fallback = join(homedir(), 'sh/runtime/1.55.0/starhermit-1.55.0-linux-x86_64/starhermit');
+const fallback = join(homedir(), 'tools-bin/starhermit-1.62.0-linux-x86_64/starhermit');
 const exe = process.env.STARHERMIT || (existsSync(fallback) ? fallback : null);
 const tsc = process.env.TSC || join(homedir(), 'sh/runtime/ts/node_modules/.bin/tsc');
 let failed = 0;
@@ -46,9 +46,11 @@ try {
   if (warnings.length) fail('starhermit check', warnings.join('\n'));
   else console.log('ok - starhermit check');
 } catch (e) { fail('starhermit check', e); }
-for (const f of readdirSync(join(root, 'tests', 'native')).filter((n) => n.endsWith('.play')).sort()) {
+// Graphics-tier benches (*-bench.play, 600+ rendered frames; driven by the engine tier-bench tool) run
+// only with BENCH=1: on the CPU-only cluster they outlast any sane timeout. Every other script gets 300 s.
+for (const f of readdirSync(join(root, 'tests', 'native')).filter((n) => n.endsWith('.play') && (process.env.BENCH || !n.endsWith('-bench.play'))).sort()) {
   try {
-    execFileSync(exe, ['.', '--render-check', '--no-motion-blur', '--guest', '--script', `tests/native/${f}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync(exe, ['.', '--render-check', '--no-motion-blur', '--guest', '--script', `tests/native/${f}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300000 });
     console.log(`ok - ${f}`);
   } catch (e) { fail(f, e); }
 }
