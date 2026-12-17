@@ -99,7 +99,7 @@ const lesson = (touch) => [
   ...learnSteps(touch), ['wait', 2500], ['shot', 'results'], ['expect', 'Homestead goal complete'],
 ];
 const desktopExtra = [
-  ['role', 'Home'], ['wait', 1200], ['role', '▶ Play'], ['wait', 1000], ['role', 'Practice'], ['wait', 1000], ['role', 'Start'], ['wait', 2500],
+  ['role', 'Home'], ['wait', 6000], ['role', '▶ Play'], ['wait', 4000], ['role', 'Practice'], ['wait', 4000], ['role', 'Start'], ['wait', 6000],
   ['key', 'Digit1'], ['wait', 300], ['field', 5], ['wait', 1500], ['expect', 'Time 1/'], ['shot', 'field-click'],
   ['drag', 0.25], ['wait', 800], ['shot', 'orbit'], ['key', 'KeyC'], ['wait', 500],
   ['key', 'KeyP'], ['wait', 800], ['shot', 'paused'], ['expect', 'Paused'],
@@ -174,6 +174,11 @@ for (const v of selectedViews) {
     // Measured: ~2 s per press keeps the software Chrome's frames, the plot mirror and the game in step (faster presses pile up
     // and a late Enter lands on whichever button has focus, Pause included).
     await page.waitForTimeout(2000);
+    // A late Enter can land on Pause; resume so the lesson goes on (the next step presses the button again).
+    if (await page.getByRole('heading', { name: 'Paused' }).count().catch(() => 0)) {
+      const r = page.getByRole('button', { name: '▶ Resume', exact: true }).first();
+      await r.focus({ timeout: 5000 }).catch(() => {}); await page.keyboard.press('Enter'); await page.waitForTimeout(2000);
+    }
   };
   for (const [op, a] of v.steps) {
     try {
@@ -205,7 +210,10 @@ for (const v of selectedViews) {
       // Waits (software-rendered frames are slow on the cluster) instead of counting once after a fixed pause.
       if (op === 'expect') await page.getByText(a).or(page.getByRole('heading', { name: a })).first().waitFor({ timeout: 60000 }).catch(() => problems.push(`expected "${a}" on screen`));
       if (op === 'shot' && shots) { mkdirSync(shots, { recursive: true }); await page.screenshot({ path: join(shots, `${v.name}-${a}.png`) }); }
-    } catch (e) { problems.push(`${op} ${typeof a === 'string' ? a : JSON.stringify(a)}: ${e.message.split('\n')[0]}`); }
+    } catch (e) {
+      problems.push(`${op} ${typeof a === 'string' ? a : JSON.stringify(a)}: ${e.message.split('\n')[0]}`);
+      if (problems.length === 1) problems.push('first failure, page then: ' + String(await page.locator('body').ariaSnapshot({ timeout: 5000 }).catch(() => '')).split('\n').slice(0, 14).join(' / '));
+    }
   }
   const state = await page.evaluate(() => document.documentElement.dataset.starhermit ?? '');
   const ok = started && state === 'running' && problems.length === 0;
